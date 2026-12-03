@@ -1,6 +1,7 @@
 import os
 import re
 import smtplib
+import time
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
@@ -190,9 +191,14 @@ def build_prompt(items, today_str):
 {raw_feed_text}
 """
 
-def call_gemini(prompt, use_search=True):
+def call_gemini(prompt):
     api_key = os.environ["GEMINI_API_KEY"]
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent?key={api_key}"
+    # 候选模型池：主模型繁忙(503)或限流(429)时自动切换备用模型
+    candidate_models = []
+    for m in [GEMINI_MODEL, "gemini-3.6-flash", "gemini-3.5-flash-lite"]:
+        if m and m not in candidate_models:
+            candidate_models.append(m)
+
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {
@@ -200,22 +206,35 @@ def call_gemini(prompt, use_search=True):
             "maxOutputTokens": 8192,
         },
     }
-    if use_search:
-        payload["tools"] = [{"google_search": {}}]
 
-    resp = requests.post(url, json=payload, timeout=180)
-    if resp.status_code != 200 and use_search:
-        print(f"[WARN] 开启 google_search 调用失败 ({resp.status_code})，自动降级为纯素材模式重试...")
-        return call_gemini(prompt, use_search=False)
+    last_err = None
+    for model in candidate_models:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+        for attempt in range(1, 4):
+            print(f"[INFO] 正在调用 {model}（第 {attempt} 次尝试）...")
+            try:
+                resp = requests.post(url, json=payload, timeout=180)
+                if resp.status_code == 200:
+                    data = resp.json()
+                    parts = data["candidates"][0]["content"]["parts"]
+                    html_fragment = "".join(p.get("text", "") for p in parts).strip()
+                    html_fragment = re.sub(r"^```html\s*", "", html_fragment)
+                    html_fragment = re.sub(r"\s*```$", "", html_fragment)
+                    print(f"[INFO] {model} 生成成功！")
+                    return html_fragment, model
 
-    resp.raise_for_status()
-    data = resp.json()
-    parts = data["candidates"][0]["content"]["parts"]
-    html_fragment = "".join(p.get("text", "") for p in parts).strip()
-    # 清理可能残留的 markdown 代码块标记
-    html_fragment = re.sub(r"^```html\s*", "", html_fragment)
-    html_fragment = re.sub(r"\s*```$", "", html_fragment)
-    return html_fragment
+                print(f"[WARN] {model} 返回 {resp.status_code}: {resp.text[:200]}")
+                last_err = f"{model} HTTP {resp.status_code}"
+                if resp.status_code in (429, 500, 503):
+                    time.sleep(12 * attempt)
+                else:
+                    break  # 404/400 等非临时错误，直接换下一个模型
+            except Exception as e:
+                print(f"[WARN] {model} 请求异常: {e}")
+                last_err = str(e)
+                time.sleep(10)
+
+    raise RuntimeError(f"所有候选模型均调用失败，最后错误: {last_err}")
 
 def wrap_email_html(content_html, today_str, total_scanned):
     return f"""<!DOCTYPE html>
@@ -267,8 +286,9 @@ if __name__ == "__main__":
     today_str = datetime.now(bj_tz).strftime("%Y-%m-%d")
 
     items = collect_all_news()
-    prompt = build_prompt(items, today_str)
-    content_html = call_gemini(prompt, use_search=True)
+    # 精选前 60 条喂给模型，避免单次 Prompt 过大触发免费层 TPM 限流
+    prompt = build_prompt(items[:60], today_str)
+    content_html, used_model = call_gemini(prompt)
     full_html = wrap_email_html(content_html, today_str, len(items))
 
     send_qq_email(f"【AI Infra 深度早报】{today_str}", full_html)
