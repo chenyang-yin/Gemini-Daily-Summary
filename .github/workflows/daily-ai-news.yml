@@ -28,5 +28,5 @@ jobs:
           QQ_EMAIL: ${{ secrets.QQ_EMAIL }}
           QQ_AUTH_CODE: ${{ secrets.QQ_AUTH_CODE }}
           # 默认 gemini-2.5-flash；如果想换更强模型（如 gemini-2.5-pro），直接改这里即可
-          GEMINI_MODEL: gemini-2.5-flash
+          GEMINI_MODEL: gemini-3.8-flash
         run: python scripts/summarize.py
