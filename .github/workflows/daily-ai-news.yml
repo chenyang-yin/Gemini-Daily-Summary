@@ -1,0 +1,32 @@
+name: Daily AI Infra Briefing
+
+on:
+  schedule:
+    # UTC 23:50 = 北京时间 07:50（避开整点高峰，通常 08:00 左右送达 QQ 邮箱）
+    - cron: '50 23 * * *'
+  # 支持在 GitHub Actions 页面随时手动点击测试
+  workflow_dispatch:
+
+jobs:
+  build-and-send:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 拉取代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: 安装依赖
+        run: pip install feedparser requests
+
+      - name: 运行 AI Infra 早报抓取与推送
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          QQ_EMAIL: ${{ secrets.QQ_EMAIL }}
+          QQ_AUTH_CODE: ${{ secrets.QQ_AUTH_CODE }}
+          # 默认 gemini-2.5-flash；如果想换更强模型（如 gemini-2.5-pro），直接改这里即可
+          GEMINI_MODEL: gemini-2.5-flash
+        run: python scripts/summarize.py
